@@ -1,0 +1,977 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>PastelLUT 🎞️ — soft little grading studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Quicksand:wght@400;500;600;700&family=Caveat:wght@600&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    darkMode: 'class',
+    theme: { extend: { fontFamily: { sans: ['Quicksand','ui-sans-serif','system-ui'], hand: ['Caveat','cursive'] } } }
+  };
+</script>
+<style>
+  ::selection{background:#f9a8d4;color:#831843}
+  *::-webkit-scrollbar{width:8px;height:8px}
+  *::-webkit-scrollbar-thumb{background:rgba(196,181,253,.55);border-radius:99px}
+  *::-webkit-scrollbar-track{background:transparent}
+
+  input[type=range]{-webkit-appearance:none;appearance:none;background:transparent;height:20px;width:100%;cursor:pointer}
+  input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:999px;background:linear-gradient(90deg,#f9a8d4,#c4b5fd,#a5f3fc)}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid #f472b6;margin-top:-5px;box-shadow:0 1px 5px rgba(0,0,0,.25)}
+  input[type=range]::-moz-range-track{height:6px;border-radius:999px;background:linear-gradient(90deg,#f9a8d4,#c4b5fd,#a5f3fc)}
+  input[type=range]::-moz-range-thumb{width:12px;height:12px;border-radius:50%;background:#fff;border:3px solid #f472b6;box-shadow:0 1px 5px rgba(0,0,0,.25)}
+
+  .checker{background-image:linear-gradient(45deg,rgba(148,163,184,.13) 25%,transparent 25%,transparent 75%,rgba(148,163,184,.13) 75%),linear-gradient(45deg,rgba(148,163,184,.13) 25%,transparent 25%,transparent 75%,rgba(148,163,184,.13) 75%);background-size:20px 20px;background-position:0 0,10px 10px}
+
+  @keyframes floaty{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
+  .sticker{animation:floaty 6s ease-in-out infinite}
+  @keyframes toastpop{from{transform:translate(-50%,14px) scale(.7);opacity:0}to{transform:translate(-50%,0) scale(1);opacity:1}}
+  .toast{animation:toastpop .28s cubic-bezier(.2,1.4,.4,1)}
+</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7.26.10/babel.min.js"></script>
+</head>
+<body class="antialiased">
+<div id="root"></div>
+
+<script type="text/babel" data-presets="env,react">
+const {useState,useEffect,useRef,useCallback} = React;
+
+/* ============================== utils ============================== */
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const uid=(()=>{let n=1;return()=>n++;})();
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+
+const CARD='rounded-3xl border border-white/60 dark:border-white/10 bg-white/70 dark:bg-slate-900/60 backdrop-blur-xl shadow-xl shadow-pink-100/40 dark:shadow-black/20';
+const CHIP='text-[11px] font-bold px-2.5 py-1 rounded-full bg-white/80 dark:bg-slate-800/80 border border-black/5 dark:border-white/10 shadow-sm';
+
+/* ===================== color ops (presets & adjusts) ===================== */
+function opMatrix(op){
+  const [type,a]=op;
+  const I=[1,0,0,0,1,0,0,0,1];
+  let m=Float32Array.from(I), o=new Float32Array(3);
+  const mix=(A,B,t)=>A.map((v,i)=>v+(B[i]-v)*t);
+  switch(type){
+    case 'brightness': m=Float32Array.from([a,0,0,0,a,0,0,0,a]); break;
+    case 'contrast': { m=Float32Array.from([a,0,0,0,a,0,0,0,a]); const off=.5-.5*a; o=Float32Array.from([off,off,off]); break; }
+    case 'saturate': { const s=a;
+      m=Float32Array.from([.213+.787*s,.715-.715*s,.072-.072*s,
+                           .213-.213*s,.715+.285*s,.072-.072*s,
+                           .213-.213*s,.715-.715*s,.072+.928*s]); break; }
+    case 'grayscale': return opMatrix(['saturate',1-a]);
+    case 'sepia': { const S=[.393,.769,.189,.349,.686,.168,.272,.534,.131]; m=Float32Array.from(mix(I,S,a)); break; }
+    case 'hue': { const th=a*Math.PI/180,c=Math.cos(th),s=Math.sin(th);
+      m=Float32Array.from([
+        .213+c*.787-s*.213, .715-c*.715-s*.715, .072-c*.072+s*.928,
+        .213-c*.213+s*.143, .715+c*.285+s*.140, .072-c*.072-s*.283,
+        .213-c*.213-s*.787, .715-c*.715+s*.715, .072+c*.928+s*.072]); break; }
+  }
+  return {m,o};
+}
+function composeOps(ops){
+  let M=Float32Array.from([1,0,0,0,1,0,0,0,1]), O=new Float32Array(3);
+  for(const op of ops){
+    const {m,o}=opMatrix(op);
+    const NM=new Float32Array(9);
+    for(let r=0;r<3;r++)for(let c=0;c<3;c++)
+      NM[r*3+c]=m[r*3]*M[c]+m[r*3+1]*M[3+c]+m[r*3+2]*M[6+c];
+    const NO=new Float32Array(3);
+    for(let r=0;r<3;r++)NO[r]=m[r*3]*O[0]+m[r*3+1]*O[1]+m[r*3+2]*O[2]+o[r];
+    M=NM;O=NO;
+  }
+  return {M,O};
+}
+function applyOpsToPixels(data,ops){
+  const {M,O}=composeOps(ops);
+  for(let i=0;i<data.length;i+=4){
+    const r=data[i],g=data[i+1],b=data[i+2];
+    data[i]  =M[0]*r+M[1]*g+M[2]*b+O[0]*255;
+    data[i+1]=M[3]*r+M[4]*g+M[5]*b+O[1]*255;
+    data[i+2]=M[6]*r+M[7]*g+M[8]*b+O[2]*255;
+  }
+}
+function opsToCss(ops){
+  return ops.map(([t,a])=>{
+    switch(t){
+      case 'brightness':return `brightness(${a})`;
+      case 'contrast':return `contrast(${a})`;
+      case 'saturate':return `saturate(${a})`;
+      case 'hue':return a?`hue-rotate(${a}deg)`:'';
+      case 'sepia':return `sepia(${a})`;
+      case 'grayscale':return `grayscale(${a})`;
+      case 'blur':return a?`blur(${a}px)`:'';
+      default:return '';
+    }
+  }).filter(Boolean).join(' ');
+}
+
+/* ============================== presets ============================== */
+const PRESETS=[
+  {id:'none',    name:'Original',    emoji:'🌿', ops:[]},
+  {id:'golden',  name:'Golden Hour', emoji:'🌇', ops:[['sepia',.22],['saturate',1.28],['hue',-8],['contrast',1.06],['brightness',1.03]]},
+  {id:'pastel',  name:'Pastel Dream',emoji:'🌸', ops:[['saturate',.78],['brightness',1.1],['contrast',.92],['hue',6]]},
+  {id:'noir',    name:'Noir',        emoji:'🎬', ops:[['grayscale',1],['contrast',1.22],['brightness',.96]]},
+  {id:'vintage', name:'Vintage Film',emoji:'📼', ops:[['sepia',.38],['saturate',.85],['contrast',.95],['brightness',1.05]]},
+  {id:'faded',   name:'Faded Sun',   emoji:'🌞', ops:[['sepia',.18],['saturate',.9],['contrast',.88],['brightness',1.09],['hue',-4]]},
+  {id:'teal',    name:'Teal Pop',    emoji:'🌊', ops:[['hue',-14],['saturate',1.22],['contrast',1.08]]},
+  {id:'berry',   name:'Berry Crush', emoji:'🍓', ops:[['hue',-28],['saturate',1.25],['contrast',1.05],['brightness',1.02]]},
+  {id:'arctic',  name:'Arctic Air',  emoji:'❄️', ops:[['hue',12],['saturate',.88],['brightness',1.07],['contrast',.97]]},
+  {id:'cyber',   name:'Cyber Pop',   emoji:'👾', ops:[['hue',-45],['saturate',1.55],['contrast',1.16],['brightness',.97]]},
+  {id:'espresso',name:'Espresso',    emoji:'☕', ops:[['sepia',.5],['saturate',.95],['brightness',.93],['contrast',1.12]]},
+  {id:'matcha',  name:'Matcha',      emoji:'🍵', ops:[['hue',18],['saturate',.9],['brightness',1.04],['sepia',.12]]},
+];
+
+const DEFAULT_ADJ={brightness:100,contrast:100,saturation:100,hue:0,temperature:0,sharpness:0,blur:0,grain:0,vignette:0};
+const ADJ_DEFS=[
+  {k:'brightness', label:'Brightness', icon:'☀️', min:0,   max:200, def:100, unit:'%'},
+  {k:'contrast',   label:'Contrast',   icon:'🌗', min:0,   max:200, def:100, unit:'%'},
+  {k:'saturation', label:'Saturation', icon:'🎨', min:0,   max:200, def:100, unit:'%'},
+  {k:'hue',        label:'Hue',        icon:'🌈', min:-180,max:180, def:0,   unit:'°'},
+  {k:'temperature',label:'Temperature',icon:'🌡️', min:-100,max:100, def:0,   unit:''},
+  {k:'sharpness',  label:'Sharpness',  icon:'🔍', min:0,   max:100, def:0,   unit:''},
+  {k:'blur',       label:'Blur',       icon:'💧', min:0,   max:8,   def:0,   unit:'px', step:.5},
+  {k:'grain',      label:'Grain',      icon:'🎞️', min:0,   max:100, def:0,   unit:''},
+  {k:'vignette',   label:'Vignette',   icon:'🕯️', min:0,   max:100, def:0,   unit:''},
+];
+
+function buildOps(item){
+  const p=PRESETS.find(p=>p.id===item.preset)||PRESETS[0];
+  const a=item.adj, ops=[...p.ops];
+  if(a.temperature>0)ops.push(['sepia',a.temperature/100*.45]);
+  if(a.temperature<0)ops.push(['hue',a.temperature*.22]);
+  if(a.brightness!==100)ops.push(['brightness',a.brightness/100]);
+  if(a.contrast!==100)ops.push(['contrast',a.contrast/100]);
+  if(a.saturation!==100)ops.push(['saturate',a.saturation/100]);
+  if(a.hue)ops.push(['hue',a.hue]);
+  if(a.blur>0)ops.push(['blur',a.blur]);
+  return ops;
+}
+
+/* ============================== LUT (.cube) ============================== */
+function parseCube(text){
+  const lines=text.split(/\r?\n/);let size=0;const data=[];let min=[0,0,0],mx=[1,1,1];
+  for(const raw of lines){
+    const line=raw.trim();if(!line||line.startsWith('#'))continue;
+    const p=line.split(/\s+/);
+    if(p[0]==='LUT_3D_SIZE')size=parseInt(p[1],10);
+    else if(p[0]==='DOMAIN_MIN')min=p.slice(1).map(Number);
+    else if(p[0]==='DOMAIN_MAX')mx=p.slice(1).map(Number);
+    else if(p.length>=3){const r=+p[0],g=+p[1],b=+p[2];if(isFinite(r)&&isFinite(g)&&isFinite(b))data.push(r,g,b);}
+  }
+  if(!size||size>64||data.length!==size*size*size*3)throw new Error('bad cube');
+  return {size,table:Float32Array.from(data),min,mx};
+}
+function applyCube(d,lut,intensity){
+  const n=lut.size,T=lut.table,n1=n-1,t=intensity/100;
+  const mn=lut.min,mx=lut.mx||lut.max;
+  const sx=n1/((mx[0]-mn[0])||1),sy=n1/((mx[1]-mn[1])||1),sz=n1/((mx[2]-mn[2])||1);
+  for(let i=0;i<d.length;i+=4){
+    const r=d[i]/255,g=d[i+1]/255,b=d[i+2]/255;
+    let x=clamp((r-mn[0])*sx,0,n1),y=clamp((g-mn[1])*sy,0,n1),z=clamp((b-mn[2])*sz,0,n1);
+    const x0=x|0,y0=y|0,z0=z|0,x1=Math.min(x0+1,n1),y1=Math.min(y0+1,n1),z1=Math.min(z0+1,n1);
+    const fx=x-x0,fy=y-y0,fz=z-z0,nn=n*n;
+    const i000=(x0+y0*n+z0*nn)*3,i100=(x1+y0*n+z0*nn)*3,i010=(x0+y1*n+z0*nn)*3,i110=(x1+y1*n+z0*nn)*3,
+          i001=(x0+y0*n+z1*nn)*3,i101=(x1+y0*n+z1*nn)*3,i011=(x0+y1*n+z1*nn)*3,i111=(x1+y1*n+z1*nn)*3;
+    for(let c=0;c<3;c++){
+      const c00=T[i000+c]*(1-fx)+T[i100+c]*fx, c10=T[i010+c]*(1-fx)+T[i110+c]*fx;
+      const c01=T[i001+c]*(1-fx)+T[i101+c]*fx, c11=T[i011+c]*(1-fx)+T[i111+c]*fx;
+      const v=(c00*(1-fy)+c10*fy)*(1-fz)+(c01*(1-fy)+c11*fy)*fz;
+      const orig=c===0?r:c===1?g:b;
+      d[i+c]=(orig*(1-t)+v*t)*255;
+    }
+  }
+}
+
+/* ============================== effects pipeline ============================== */
+const SUPPORTS_FILTER=(typeof CanvasRenderingContext2D!=='undefined')&&('filter' in CanvasRenderingContext2D.prototype);
+
+let _noise=null;
+function noiseCanvas(){
+  if(_noise)return _noise;
+  const c=document.createElement('canvas');c.width=c.height=160;
+  const x=c.getContext('2d');const id=x.createImageData(160,160);
+  for(let i=0;i<id.data.length;i+=4){const v=(110+Math.random()*90)|0;id.data[i]=id.data[i+1]=id.data[i+2]=v;id.data[i+3]=255;}
+  x.putImageData(id,0,0);_noise=c;return c;
+}
+function drawGrain(ctx,w,h,amt){
+  ctx.save();ctx.globalAlpha=Math.min(.6,amt*.55);ctx.globalCompositeOperation='overlay';
+  ctx.fillStyle=ctx.createPattern(noiseCanvas(),'repeat');ctx.fillRect(0,0,w,h);ctx.restore();
+}
+function drawVignette(ctx,w,h,amt){
+  const r=Math.hypot(w,h)/2;
+  const g=ctx.createRadialGradient(w/2,h/2,r*.45,w/2,h/2,r*1.02);
+  g.addColorStop(0,'rgba(0,0,0,0)');g.addColorStop(1,`rgba(0,0,0,${.85*amt})`);
+  ctx.fillStyle=g;ctx.fillRect(0,0,w,h);
+}
+function sharpen(data,w,h,amount){
+  if(amount<=0)return;
+  const src=new Uint8ClampedArray(data),center=1+4*amount;
+  for(let y=1;y<h-1;y++){
+    let i=(y*w+1)*4;
+    for(let x=1;x<w-1;x++,i+=4){
+      for(let c=0;c<3;c++){
+        data[i+c]=center*src[i+c]-amount*(src[i-4+c]+src[i+4+c]+src[i-w*4+c]+src[i+w*4+c]);
+      }
+    }
+  }
+}
+
+async function renderEdited(item,maxDim){
+  const src=item.imgEl,sw=item.w,sh=item.h;
+  const sc=Math.min(1,maxDim/Math.max(sw,sh));
+  const w=Math.max(2,Math.round(sw*sc)),h=Math.max(2,Math.round(sh*sc));
+  const cv=document.createElement('canvas');cv.width=w;cv.height=h;
+  const ctx=cv.getContext('2d',{willReadFrequently:true});
+  let ops=buildOps(item);
+  // scale blur with resolution so preview & export match
+  const rs=w/sw; ops=ops.map(o=>o[0]==='blur'?['blur',o[1]*rs]:o);
+  const css=opsToCss(ops);
+  if(SUPPORTS_FILTER&&css)ctx.filter=css;
+  ctx.drawImage(src,0,0,w,h);
+  if(SUPPORTS_FILTER)ctx.filter='none';
+  if(!SUPPORTS_FILTER||item.lut||item.adj.sharpness>0){
+    const id=ctx.getImageData(0,0,w,h),d=id.data;
+    if(!SUPPORTS_FILTER)applyOpsToPixels(d,ops.filter(o=>o[0]!=='blur'));
+    if(item.lut)applyCube(d,item.lut,item.lutIntensity==null?100:item.lutIntensity);
+    if(item.adj.sharpness>0)sharpen(d,w,h,(item.adj.sharpness/100)*.9);
+    ctx.putImageData(id,0,0);
+  }
+  if(item.adj.grain>0)drawGrain(ctx,w,h,item.adj.grain/100);
+  if(item.adj.vignette>0)drawVignette(ctx,w,h,item.adj.vignette/100);
+  return cv;
+}
+
+/* ============================== frames ============================== */
+const FRAMES=[
+  {id:'none',     name:'Original',       desc:'just the photo'},
+  {id:'polaroid', name:'Polaroid',       desc:'instant + caption'},
+  {id:'filmstrip',name:'Filmstrip',      desc:'35mm sprockets'},
+  {id:'minimal',  name:'Minimal White',  desc:'gallery mat'},
+  {id:'letterbox',name:'Cinema Letterbox',desc:'16:9 bars'},
+  {id:'vignette', name:'Vignette Fade',  desc:'edges dissolve'},
+  {id:'wrap',     name:'Canvas Wrap',    desc:'wrapped edges'},
+  {id:'torn',     name:'Torn Paper',     desc:'deckled edge'},
+  {id:'glass',    name:'Glass Edge',     desc:'frosted acrylic'},
+];
+const TRANSPARENT_FRAMES=new Set(['vignette','torn','glass']);
+
+function roundRectPath(ctx,x,y,w,h,r){
+  r=Math.min(r,w/2,h/2);
+  ctx.beginPath();ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath();
+}
+function framePolaroid(c,caption){
+  const s=Math.max(14,Math.round(c.width*.055)),bottom=Math.round(s*3.2);
+  const W=c.width+2*s,H=c.height+s+bottom;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');
+  ctx.fillStyle='#faf8f2';ctx.fillRect(0,0,W,H);
+  ctx.save();ctx.shadowColor='rgba(0,0,0,.18)';ctx.shadowBlur=s*.4;ctx.shadowOffsetY=s*.12;
+  ctx.fillStyle='#fff';ctx.fillRect(s,s,c.width,c.height);ctx.restore();
+  ctx.drawImage(c,s,s);
+  if(caption){
+    const fs=Math.max(13,s*.85);
+    ctx.fillStyle='#52525b';ctx.font=`600 ${fs}px Caveat,'Segoe Print',cursive`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(caption,W/2,c.height+s+bottom/2,W-2*s);
+  }
+  return cv;
+}
+function frameFilmstrip(c){
+  const bar=Math.max(18,Math.round(c.height*.12)),side=Math.round(bar*.5);
+  const W=c.width+2*side,H=c.height+2*bar;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');
+  ctx.fillStyle='#0b0b0d';ctx.fillRect(0,0,W,H);
+  const holeW=bar*.5,holeH=bar*.55,r=holeW*.28,gap=bar;
+  ctx.fillStyle='rgba(250,250,249,.94)';
+  for(let x=gap*.55;x+holeW<W-side*.4;x+=gap){
+    roundRectPath(ctx,x,(bar-holeH)/2,holeW,holeH,r);ctx.fill();
+    roundRectPath(ctx,x,H-bar+(bar-holeH)/2,holeW,holeH,r);ctx.fill();
+  }
+  ctx.drawImage(c,side,bar);
+  return cv;
+}
+function frameMinimal(c){
+  const b=Math.max(12,Math.round(Math.max(c.width,c.height)*.05));
+  const W=c.width+2*b,H=c.height+2*b;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');
+  ctx.fillStyle='#fcfcfa';ctx.fillRect(0,0,W,H);
+  const g2=Math.max(2,b*.1);
+  ctx.strokeStyle='#ececea';ctx.lineWidth=Math.max(1,b*.03);
+  ctx.strokeRect(b-g2,b-g2,c.width+2*g2,c.height+2*g2);
+  ctx.drawImage(c,b,b);
+  ctx.strokeStyle='#e6e6e2';ctx.lineWidth=2;ctx.strokeRect(1,1,W-2,H-2);
+  return cv;
+}
+function frameLetterbox(c){
+  let H=Math.round(c.width/(16/9));
+  if(H<=c.height)H=Math.round(c.height*1.2);
+  const cv=document.createElement('canvas');cv.width=c.width;cv.height=H;
+  const ctx=cv.getContext('2d');ctx.fillStyle='#030303';ctx.fillRect(0,0,c.width,H);
+  ctx.drawImage(c,0,Math.round((H-c.height)/2));
+  return cv;
+}
+function frameVignetteFade(c){
+  const cv=document.createElement('canvas');cv.width=c.width;cv.height=c.height;
+  const ctx=cv.getContext('2d');ctx.drawImage(c,0,0);
+  ctx.globalCompositeOperation='destination-in';
+  const r=Math.hypot(c.width,c.height)/2;
+  const g=ctx.createRadialGradient(c.width/2,c.height/2,0,c.width/2,c.height/2,r);
+  g.addColorStop(0,'rgba(0,0,0,1)');g.addColorStop(.55,'rgba(0,0,0,1)');
+  g.addColorStop(.82,'rgba(0,0,0,.55)');g.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=g;ctx.fillRect(0,0,c.width,c.height);
+  ctx.globalCompositeOperation='source-over';
+  return cv;
+}
+function frameWrap(c){
+  const b=Math.max(12,Math.round(Math.min(c.width,c.height)*.07));
+  const W=c.width+2*b,H=c.height+2*b;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');
+  ctx.drawImage(c,0,0,W,H);
+  ctx.drawImage(c,b,b);
+  const shade=(x0,y0,x1,y1,rx,ry,rw,rh)=>{
+    const g=ctx.createLinearGradient(x0,y0,x1,y1);
+    g.addColorStop(0,'rgba(0,0,0,.24)');g.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=g;ctx.fillRect(rx,ry,rw,rh);
+  };
+  shade(0,0,b*1.3,0, 0,0,b*1.3,H);
+  shade(W,0,W-b*1.3,0, W-b*1.3,0,b*1.3,H);
+  shade(0,0,0,b*1.3, 0,0,W,b*1.3);
+  shade(0,H,0,H-b*1.3, 0,H-b*1.3,W,b*1.3);
+  ctx.strokeStyle='rgba(0,0,0,.18)';ctx.lineWidth=1;
+  ctx.strokeRect(b+.5,b+.5,c.width-1,c.height-1);
+  return cv;
+}
+function frameTorn(c,seed){
+  const P=Math.max(18,Math.round(Math.min(c.width,c.height)*.085));
+  const W=c.width+2*P,H=c.height+2*P;
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');
+  const rnd=mulberry32((seed||1)*7919+13);
+  const jit=P*.5,step=Math.max(16,P*.75),inset=P*.28;
+  const pts=[];
+  const edge=(x0,y0,x1,y1)=>{
+    const len=Math.hypot(x1-x0,y1-y0)||1,n=Math.max(3,Math.round(len/step));
+    const nx=(y1-y0)/len,ny=-(x1-x0)/len;
+    for(let i=pts.length?1:0;i<=n;i++){
+      const t=i/n;
+      let x=x0+(x1-x0)*t+nx*(rnd()-.5)*jit;
+      let y=y0+(y1-y0)*t+ny*(rnd()-.5)*jit;
+      pts.push([clamp(x,1,W-1),clamp(y,1,H-1)]);
+    }
+  };
+  edge(inset,inset,W-inset,inset);
+  edge(W-inset,inset,W-inset,H-inset);
+  edge(W-inset,H-inset,inset,H-inset);
+  edge(inset,H-inset,inset,inset);
+  const trace=()=>{ctx.beginPath();pts.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.closePath();};
+  ctx.save();ctx.shadowColor='rgba(80,60,40,.35)';ctx.shadowBlur=P*.45;ctx.shadowOffsetY=P*.12;
+  trace();ctx.fillStyle='#f6efe3';ctx.fill();ctx.restore();
+  ctx.save();trace();ctx.clip();
+    ctx.globalAlpha=.05;ctx.fillStyle=ctx.createPattern(noiseCanvas(),'repeat');ctx.fillRect(0,0,W,H);ctx.globalAlpha=1;
+    ctx.lineWidth=P*.5;ctx.strokeStyle='rgba(133,101,66,.10)';trace();ctx.stroke();
+    ctx.drawImage(c,P,P);
+    ctx.strokeStyle='rgba(0,0,0,.10)';ctx.lineWidth=Math.max(2,P*.06);
+    ctx.strokeRect(P,P,c.width,c.height);
+  ctx.restore();
+  return cv;
+}
+function frameGlass(c){
+  const b=Math.max(14,Math.round(Math.min(c.width,c.height)*.075));
+  const W=c.width+2*b,H=c.height+2*b,r=Math.min(26,b*.55);
+  const cv=document.createElement('canvas');cv.width=W;cv.height=H;const ctx=cv.getContext('2d');
+  ctx.save();roundRectPath(ctx,1,1,W-2,H-2,r);ctx.clip();
+  if(SUPPORTS_FILTER)ctx.filter=`blur(${Math.max(3,b*.3)}px) saturate(1.15) brightness(1.05)`;
+  ctx.drawImage(c,-b,-b,W+2*b,H+2*b);
+  if(SUPPORTS_FILTER)ctx.filter='none';
+  ctx.fillStyle='rgba(255,255,255,.30)';ctx.fillRect(0,0,W,H);
+  ctx.restore();
+  ctx.drawImage(c,b,b);
+  ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=Math.max(1.5,b*.06);
+  roundRectPath(ctx,b-2,b-2,c.width+4,c.height+4,5);ctx.stroke();
+  ctx.strokeStyle='rgba(255,255,255,.5)';ctx.lineWidth=1.5;
+  roundRectPath(ctx,1.5,1.5,W-3,H-3,r);ctx.stroke();
+  return cv;
+}
+function applyFrame(id,c,opts={}){
+  switch(id){
+    case 'polaroid': return framePolaroid(c,opts.caption);
+    case 'filmstrip':return frameFilmstrip(c);
+    case 'minimal':  return frameMinimal(c);
+    case 'letterbox':return frameLetterbox(c);
+    case 'vignette': return frameVignetteFade(c);
+    case 'wrap':     return frameWrap(c);
+    case 'torn':     return frameTorn(c,opts.seed||1);
+    case 'glass':    return frameGlass(c);
+    default:         return c;
+  }
+}
+
+/* ============================== sample photos ============================== */
+function paintSample(kind){
+  const c=document.createElement('canvas');c.width=1600;c.height=1067;const x=c.getContext('2d');
+  const skies={sunset:['#fef3c7','#fdba74','#fb7185','#c084fc'],ocean:['#e0f2fe','#7dd3fc','#38bdf8','#6366f1'],meadow:['#fef9c3','#d9f99d','#86efac','#22c55e']};
+  const s=skies[kind]||skies.sunset;
+  const g=x.createLinearGradient(0,0,0,c.height);
+  s.forEach((col,i)=>g.addColorStop(i/(s.length-1),col));
+  x.fillStyle=g;x.fillRect(0,0,c.width,c.height);
+  const sx=c.width*.7,sy=c.height*.32,sr=c.height*.13;
+  const sg=x.createRadialGradient(sx,sy,0,sx,sy,sr*2.2);
+  sg.addColorStop(0,'rgba(255,255,255,.95)');sg.addColorStop(.4,'rgba(255,240,200,.55)');sg.addColorStop(1,'rgba(255,255,255,0)');
+  x.fillStyle=sg;x.fillRect(0,0,c.width,c.height);
+  x.fillStyle='rgba(255,250,235,.9)';x.beginPath();x.arc(sx,sy,sr*.55,0,7);x.fill();
+  x.fillStyle='rgba(255,255,255,.35)';
+  for(let i=0;i<6;i++){const cx0=(i*137)%1600,cy0=80+((i*211)%300);
+    x.beginPath();x.ellipse(cx0,cy0,120+(i%3)*60,26+(i%2)*14,0,0,7);x.fill();}
+  if(kind==='ocean'){
+    for(let r0=0;r0<5;r0++){
+      x.beginPath();
+      for(let i=0;i<=20;i++){const px=i/20*c.width,py=c.height*.62+r0*70+Math.sin(i*1.3+r0)*18;i?x.lineTo(px,py):x.moveTo(px,py);}
+      x.lineWidth=10;x.strokeStyle='rgba(255,255,255,.3)';x.stroke();
+    }
+  }else{
+    const mt=(h,col,ph)=>{x.fillStyle=col;x.beginPath();x.moveTo(0,c.height);
+      for(let i=0;i<=16;i++){const px=i/16*c.width,py=c.height-h*(.55+.45*Math.sin(i*1.7+ph));x.lineTo(px,py);}
+      x.lineTo(c.width,c.height);x.closePath();x.fill();};
+    mt(c.height*.42,'rgba(90,60,120,.35)',1.2);
+    mt(c.height*.30,'rgba(60,40,90,.5)',2.8);
+    mt(c.height*.20,'rgba(30,20,50,.6)',4.1);
+  }
+  return c;
+}
+
+/* ============================== tiny UI atoms ============================== */
+function Sticker({emoji,className='',rot=0,delay=0,onClick,title}){
+  return (
+    <div onClick={onClick} title={title} className={`${onClick?'cursor-pointer pointer-events-auto':'pointer-events-none'} select-none absolute z-20 grid place-items-center rounded-2xl bg-white/80 dark:bg-slate-800/80 border border-pink-100 dark:border-white/10 shadow-lg shadow-pink-200/30 dark:shadow-black/30 sticker ${className}`}
+         style={{animationDelay:delay+'s'}} role={onClick?'button':undefined} tabIndex={onClick?0:undefined}>
+      <span className="drop-shadow-sm" style={{transform:`rotate(${rot}deg)`}}>{emoji}</span>
+    </div>
+  );
+}
+function Tape({className='',color='bg-pink-200/80'}){
+  return <div className={`absolute -top-2.5 w-24 h-5 ${color} rounded-sm shadow-sm ${className}`}/>;
+}
+function Slider({def,value,onChange}){
+  const dirty=value!==def.def;
+  return (
+    <div className="group">
+      <div className="flex items-center justify-between text-[11px] font-bold mb-0.5">
+        <span className="opacity-80">{def.icon} {def.label}</span>
+        <span className="flex items-center gap-1 opacity-70 tabular-nums">
+          {value}{def.unit}
+          {dirty&&<button onClick={()=>onChange(def.def)} title="reset"
+            className="opacity-0 group-hover:opacity-100 transition text-pink-400 hover:scale-125">↺</button>}
+        </span>
+      </div>
+      <input type="range" min={def.min} max={def.max} step={def.step||1} value={value}
+        onChange={e=>onChange(parseFloat(e.target.value))}/>
+    </div>
+  );
+}
+
+/* ============================== app ============================== */
+function App(){
+  const [theme,setTheme]=useState(()=>{
+    try{const t=localStorage.getItem('pl-theme');if(t)return t;}catch(e){}
+    return (window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';
+  });
+  const [images,setImages]=useState([]);
+  const [selectedId,setSelectedId]=useState(null);
+  const [compare,setCompare]=useState(true);
+  const [frame,setFrame]=useState('none');
+  const [caption,setCaption]=useState('');
+  const [toast,setToast]=useState(null);
+  const [busy,setBusy]=useState(false);
+  const [adminOpen,setAdminOpen]=useState(false);
+  const [customLuts,setCustomLuts]=useState(()=>{
+    try{
+      const saved=JSON.parse(localStorage.getItem('pl-custom-luts')||'[]');
+      return saved.filter(item=>item&&item.name&&item.lut&&item.lut.size&&item.lut.table)
+        .map(item=>({...item,lut:{...item.lut,table:Float32Array.from(item.lut.table)}}));
+    }catch(e){return [];}
+  });
+
+  const fileRef=useRef(null);
+  const lutInputRef=useRef(null);
+  const adminLutInputRef=useRef(null);
+  const mainCanvasRef=useRef(null);
+  const frameRefs=useRef({});
+  const renderSeq=useRef(0);
+  const frameSeq=useRef(0);
+  const toastTimer=useRef(null);
+  const rainbowClicks=useRef([]);
+
+  const selected=images.find(i=>i.id===selectedId)||null;
+  const sKey=selected?JSON.stringify({p:selected.preset,a:selected.adj,l:selected.lutName,li:selected.lutIntensity}):'';
+
+  useEffect(()=>{
+    document.documentElement.classList.toggle('dark',theme==='dark');
+    try{localStorage.setItem('pl-theme',theme);}catch(e){}
+  },[theme]);
+
+  useEffect(()=>{
+    try{localStorage.setItem('pl-custom-luts',JSON.stringify(customLuts));}catch(e){showToast('Could not save LUTs in this browser 😵');}
+  },[customLuts]);
+
+  function showToast(msg){
+    setToast({msg,id:Date.now()});
+    clearTimeout(toastTimer.current);
+    toastTimer.current=setTimeout(()=>setToast(null),2600);
+  }
+
+  /* ---------- image intake ---------- */
+  function loadFile(file){
+    return new Promise((res,rej)=>{
+      const url=URL.createObjectURL(file);
+      const img=new Image();
+      img.onload=()=>res({id:uid(),name:file.name,url,imgEl:img,w:img.naturalWidth,h:img.naturalHeight,
+        preset:'none',adj:{...DEFAULT_ADJ},lut:null,lutName:'',lutIntensity:100});
+      img.onerror=()=>{URL.revokeObjectURL(url);rej();};
+      img.src=url;
+    });
+  }
+  const addFiles=useCallback(async files=>{
+    const arr=[...files].filter(f=>(f.type||'').startsWith('image/'));
+    if(!arr.length)return showToast('Only image files, please 🖼️');
+    const room=10-images.length;
+    if(room<=0)return showToast('Album is full — 10 photos max 📌');
+    const take=arr.slice(0,room);
+    if(arr.length>room)showToast(`Only ${room} slot(s) left — added first ${room}`);
+    const loaded=[];
+    for(const f of take){try{loaded.push(await loadFile(f));}catch(e){}}
+    if(!loaded.length)return showToast('Could not load those images 😵');
+    setImages(p=>[...p,...loaded]);
+    setSelectedId(loaded[0].id);
+    if(arr.length<=room)showToast(`${loaded.length} photo${loaded.length>1?'s':''} added ✨`);
+  },[images.length]);
+
+  async function addSamples(){
+    const room=10-images.length;
+    if(room<=0)return showToast('Album is full 📌');
+    const kinds=['sunset','ocean','meadow'].slice(0,room);
+    const items=[];
+    for(const k of kinds){
+      const cv=paintSample(k),url=cv.toDataURL('image/jpeg',.92);
+      const img=new Image();
+      await new Promise(r=>{img.onload=r;img.src=url;});
+      items.push({id:uid(),name:`sample-${k}.jpg`,url,imgEl:img,w:cv.width,h:cv.height,
+        preset:'none',adj:{...DEFAULT_ADJ},lut:null,lutName:'',lutIntensity:100});
+    }
+    setImages(p=>[...p,...items]);
+    setSelectedId(items[0].id);
+    showToast('Sample photos added ✨');
+  }
+
+  useEffect(()=>{
+    const over=e=>e.preventDefault();
+    const drop=e=>{e.preventDefault();
+      if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length)addFiles(e.dataTransfer.files);};
+    window.addEventListener('dragover',over);window.addEventListener('drop',drop);
+    return()=>{window.removeEventListener('dragover',over);window.removeEventListener('drop',drop);
+    };
+  },[addFiles]);
+
+  /* ---------- edits ---------- */
+  const updateImage=(id,patch)=>setImages(p=>p.map(i=>i.id===id?{...i,...patch}:i));
+  const setAdj=(id,k,v)=>setImages(p=>p.map(i=>i.id===id?{...i,adj:{...i.adj,[k]:v}}:i));
+  function pickPreset(pid){
+    if(!selected)return;
+    updateImage(selected.id,{preset:pid});
+    if(pid!=='none')setCompare(true);
+  }
+  function resetLook(){
+    if(!selected)return;
+    updateImage(selected.id,{preset:'none',adj:{...DEFAULT_ADJ},lut:null,lutName:'',lutIntensity:100});
+    showToast('Look reset 🫧');
+  }
+  function applyToAll(){
+    if(!selected)return;
+    setImages(p=>p.map(im=>im.id===selected.id?im:
+      {...im,preset:selected.preset,adj:{...selected.adj},lut:selected.lut,lutName:selected.lutName,lutIntensity:selected.lutIntensity}));
+    showToast('Look copied to all photos 💞');
+  }
+  function removeImage(id){
+    const im=images.find(i=>i.id===id);if(!im)return;
+    if(im.url&&im.url.startsWith('blob:'))URL.revokeObjectURL(im.url);
+    const next=images.filter(i=>i.id!==id);
+    setImages(next);
+    if(selectedId===id)setSelectedId(next[0]?next[0].id:null);
+    showToast('Photo removed 🗑️');
+  }
+  async function onLutFile(e){
+    const f=e.target.files&&e.target.files[0];e.target.value='';
+    if(!f||!selected)return;
+    try{
+      const lut=parseCube(await f.text());
+      updateImage(selected.id,{lut,lutName:f.name});
+      setCompare(true);
+      showToast(`LUT “${f.name}” loaded 🎨`);
+    }catch(err){showToast('Could not read that .cube file 😵');}
+  }
+
+  function openLutGateway(){
+    const now=Date.now();
+    rainbowClicks.current=rainbowClicks.current.filter(t=>now-t<1200);
+    rainbowClicks.current.push(now);
+    if(rainbowClicks.current.length>=3){
+      rainbowClicks.current=[];
+      setAdminOpen(true);
+    }
+  }
+  async function onAdminLutFiles(e){
+    const files=[...(e.target.files||[])];e.target.value='';
+    const added=[];
+    for(const f of files){
+      if(!f.name.toLowerCase().endsWith('.cube'))continue;
+      try{added.push({id:uid(),name:f.name,lut:parseCube(await f.text())});}catch(err){}
+    }
+    if(!added.length)return showToast('No valid .cube LUTs found 😵');
+    setCustomLuts(p=>[...p,...added.filter(item=>!p.some(old=>old.name===item.name))]);
+    showToast(`${added.length} LUT${added.length>1?'s':''} added to the gateway ✨`);
+  }
+  function useCustomLut(item){
+    if(!selected)return;
+    updateImage(selected.id,{lut:item.lut,lutName:item.name,lutIntensity:100});
+    setCompare(true);
+    showToast(`${item.name} applied 🎨`);
+  }
+  function removeCustomLut(id){
+    setCustomLuts(p=>p.filter(item=>item.id!==id));
+    showToast('LUT removed from the gateway');
+  }
+
+  /* ---------- render preview ---------- */
+  useEffect(()=>{
+    if(!selected)return;
+    const my=++renderSeq.current;
+    const t=setTimeout(()=>{
+      requestAnimationFrame(async()=>{
+        const cv=await renderEdited(selected,1200);
+        if(my!==renderSeq.current)return;
+        const host=mainCanvasRef.current;if(!host)return;
+        host.width=cv.width;host.height=cv.height;
+        host.getContext('2d').drawImage(cv,0,0);
+      });
+    },40);
+    return()=>clearTimeout(t);
+  },[selectedId,sKey,compare]);
+
+  /* ---------- frame mini previews ---------- */
+  useEffect(()=>{
+    if(!selected)return;
+    const my=++frameSeq.current;
+    const t=setTimeout(async()=>{
+      const base=await renderEdited(selected,300);
+      if(my!==frameSeq.current)return;
+      for(const f of FRAMES){
+        const cell=frameRefs.current[f.id];if(!cell)continue;
+        const out=applyFrame(f.id,base,{caption:caption||'golden hour ☀️',seed:selected.id});
+        const s=Math.min(132/out.width,80/out.height);
+        cell.width=Math.max(2,Math.round(out.width*s));
+        cell.height=Math.max(2,Math.round(out.height*s));
+        const cx=cell.getContext('2d');
+        cx.clearRect(0,0,cell.width,cell.height);
+        cx.drawImage(out,0,0,cell.width,cell.height);
+      }
+    },120);
+    return()=>clearTimeout(t);
+  },[selectedId,sKey,caption]);
+
+  /* ---------- download ---------- */
+  async function download(){
+    if(!selected||busy)return;
+    setBusy(true);
+    await new Promise(r=>setTimeout(r,60));
+    try{
+      const full=await renderEdited(selected,3200);
+      const framed=applyFrame(frame,full,{caption,seed:selected.id});
+      const isPng=TRANSPARENT_FRAMES.has(frame);
+      const type=isPng?'image/png':'image/jpeg';
+      const blob=await new Promise(res=>framed.toBlob(res,type,.92));
+      const a=document.createElement('a');
+      a.href=URL.createObjectURL(blob);
+      a.download=`${selected.name.replace(/\.[^.]+$/,'')}-${frame}${isPng?'.png':'.jpg'}`;
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+      showToast('Downloaded ✓ 🎀');
+    }catch(e){showToast('Something went wrong 😵');}
+    setBusy(false);
+  }
+
+  const browse=()=>fileRef.current&&fileRef.current.click();
+
+  /* ============================== render ============================== */
+  return (
+    <div className="min-h-screen font-sans text-slate-700 dark:text-slate-200 transition-colors">
+
+      {/* pastel backdrop */}
+      <div className="fixed inset-0 -z-10 bg-[#fdf6fb] dark:bg-[#0b1020] transition-colors">
+        <div className="absolute -top-32 -left-32 w-[28rem] h-[28rem] rounded-full bg-pink-200/50 dark:bg-pink-500/10 blur-3xl"/>
+        <div className="absolute top-1/3 -right-40 w-[30rem] h-[30rem] rounded-full bg-violet-200/50 dark:bg-violet-500/10 blur-3xl"/>
+        <div className="absolute -bottom-40 left-1/3 w-[26rem] h-[26rem] rounded-full bg-sky-200/40 dark:bg-sky-500/10 blur-3xl"/>
+      </div>
+
+      {/* floating stickers */}
+      <Sticker emoji="🌷" className="hidden lg:grid w-12 h-12 text-2xl top-28 left-6"  rot={-12}/>
+      <Sticker emoji="🎞️" className="hidden lg:grid w-14 h-14 text-3xl top-44 right-8" rot={10} delay={1.2}/>
+      <Sticker emoji="✨" className="hidden lg:grid w-10 h-10 text-xl bottom-24 left-10" rot={8} delay={2}/>
+      <Sticker emoji="🌈" onClick={openLutGateway} title="Rainbow" className="hidden lg:grid w-12 h-12 text-2xl bottom-44 right-12" rot={-8} delay={.6}/>
+
+      {/* header */}
+      <header className="max-w-[1440px] mx-auto px-4 lg:px-6 pt-6 pb-4 flex items-center gap-3 relative">
+        <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-pink-300 via-fuchsia-300 to-violet-300 dark:from-pink-500 dark:to-violet-500 grid place-items-center text-xl shadow-lg shadow-pink-300/30 -rotate-6">🎞️</div>
+        <div>
+          <h1 className="text-xl font-bold tracking-tight leading-none">Pastel<span className="text-pink-400">LUT</span> studio</h1>
+          <p className="text-xs opacity-60 mt-0.5">grade your memories, softly ✿</p>
+        </div>
+        <div className="ml-auto flex items-center gap-2">
+          {images.length>0&&<span className={CHIP}>{images.length}/10 photos</span>}
+          <button onClick={()=>setTheme(t=>t==='dark'?'light':'dark')} title="Toggle theme"
+            className="w-10 h-10 rounded-full grid place-items-center bg-white/70 dark:bg-slate-800/70 border border-black/5 dark:border-white/10 shadow hover:scale-110 transition text-lg">
+            {theme==='dark'?'🌙':'🌞'}
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-[1440px] mx-auto px-4 lg:px-6 pb-14 overflow-x-hidden">
+
+      {images.length===0 ? (
+        /* ================= empty hero ================= */
+        <div className="relative max-w-3xl mx-auto mt-6 lg:mt-16 rounded-[2rem] border-2 border-dashed border-pink-300/80 dark:border-pink-400/30 bg-white/60 dark:bg-slate-900/50 backdrop-blur p-10 lg:p-14 text-center overflow-visible">
+          <Tape className="left-10 -rotate-6"/>
+          <Tape className="right-10 rotate-6" color="bg-violet-200/80"/>
+          <Sticker emoji="🌸" className="w-12 h-12 text-2xl -top-5 -left-5" rot={-14}/>
+          <Sticker emoji="📸" className="w-12 h-12 text-2xl -bottom-5 -right-4" rot={12} delay={1}/>
+          <Sticker emoji="🧸" className="hidden sm:grid w-11 h-11 text-xl top-1/2 -right-6" rot={8} delay={1.8}/>
+          <div className="text-6xl mb-4">📸</div>
+          <h2 className="text-2xl lg:text-3xl font-bold">Drop your photos here</h2>
+          <p className="opacity-60 text-sm mt-2">up to <b>10 at once</b> · a LUT per photo · tweak every slider · pick a frame · download 💌</p>
+          <div className="mt-7 flex gap-3 justify-center flex-wrap">
+            <button onClick={browse}
+              className="px-6 py-3.5 rounded-2xl bg-gradient-to-r from-pink-400 via-fuchsia-400 to-violet-400 text-white font-bold shadow-lg shadow-pink-300/40 hover:brightness-105 active:scale-95 transition">
+              🌸 Choose photos
+            </button>
+            <button onClick={addSamples}
+              className="px-6 py-3.5 rounded-2xl border-2 border-violet-300 dark:border-violet-400/40 font-bold hover:bg-violet-50 dark:hover:bg-violet-400/10 active:scale-95 transition">
+              ✨ Try samples
+            </button>
+          </div>
+          <p className="text-[11px] opacity-40 mt-6">tip: you can also drag &amp; drop images anywhere on the page 🫶</p>
+        </div>
+      ) : (
+        /* ================= workspace ================= */
+        <div className="grid min-w-0 gap-5 lg:grid-cols-[220px_minmax(0,1fr)_340px] items-start">
+
+          {/* -------- left: film roll -------- */}
+          <aside className={`${CARD} relative min-w-0 p-3`}>
+            <Sticker emoji="🎀" className="w-9 h-9 text-lg -top-4 -right-3" rot={14}/>
+            <div className="flex items-center justify-between mb-1.5 px-1">
+              <h3 className="font-bold text-sm">🎞️ Film roll</h3>
+              <span className="text-[11px] font-bold opacity-60 tabular-nums">{images.length}/10</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-black/5 dark:bg-white/10 mb-3 overflow-hidden">
+              <div className="h-full bg-gradient-to-r from-pink-400 to-violet-400 transition-all" style={{width:`${images.length*10}%`}}/>
+            </div>
+            <div className="flex lg:flex-col gap-3 overflow-x-auto lg:overflow-y-auto lg:max-h-[68vh] pb-1 pr-1">
+              {images.map((im,idx)=>(
+                <div key={im.id} className={`group relative shrink-0 w-20 h-20 lg:w-full lg:h-auto lg:aspect-square rounded-xl overflow-hidden cursor-pointer transition-all
+                  ${im.id===selectedId?'ring-[3px] ring-pink-400 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 scale-[1.02]':'ring-1 ring-black/10 dark:ring-white/10 hover:ring-pink-300'}`}
+                  onClick={()=>setSelectedId(im.id)}>
+                  <img src={im.url} alt="" draggable={false}
+                    className="w-full h-full object-cover"
+                    style={{filter:opsToCss(buildOps(im))||undefined}}/>
+                  <span className="absolute bottom-1 left-1 text-[10px] bg-black/45 text-white rounded-full px-1.5 leading-4">
+                    {(PRESETS.find(p=>p.id===im.preset)||{}).emoji}{im.lut?' 🧪':''}
+                  </span>
+                  <span className="absolute top-1 left-1 text-[9px] font-bold bg-white/80 text-slate-500 rounded-full px-1.5 leading-4">{idx+1}</span>
+                  <button onClick={e=>{e.stopPropagation();removeImage(im.id);}} title="remove"
+                    className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/55 text-white text-[10px] opacity-0 group-hover:opacity-100 transition grid place-items-center hover:bg-pink-500">✕</button>
+                </div>
+              ))}
+              <button onClick={browse} title="add more photos"
+                className="shrink-0 w-20 h-20 lg:w-full lg:h-auto lg:aspect-square rounded-xl border-2 border-dashed border-pink-300/80 dark:border-pink-400/30 grid place-items-center text-pink-400 text-xl font-bold hover:bg-pink-50/70 dark:hover:bg-pink-400/10 transition">＋</button>
+            </div>
+          </aside>
+
+          {/* -------- center: preview -------- */}
+          {selected&&(
+          <section className={`${CARD} relative min-w-0 p-4`}>
+            <Tape className="left-1/2 -translate-x-1/2" color="bg-sky-200/80"/>
+            <div className="flex flex-wrap items-center gap-2 mb-3 mt-1">
+              <span className={`${CHIP} max-w-[220px] truncate`}>🖼 {selected.name}</span>
+              <span className={`${CHIP} opacity-60 hidden sm:inline`}>{selected.w}×{selected.h}</span>
+              {selected.lut&&<span className={`${CHIP} text-violet-500 dark:text-violet-300 max-w-[140px] truncate`}>🧪 {selected.lutName}</span>}
+              <div className="ml-auto flex gap-2">
+                <button onClick={()=>setCompare(c=>!c)}
+                  className={`text-[11px] font-bold px-3 py-1.5 rounded-full transition border
+                  ${compare?'bg-pink-400 text-white border-pink-400 shadow shadow-pink-300/40':'bg-white/70 dark:bg-slate-800/70 border-black/10 dark:border-white/10 hover:border-pink-300'}`}>
+                  👀 Compare
+                </button>
+                <button onClick={resetLook} title="reset this photo"
+                  className="text-[11px] font-bold px-3 py-1.5 rounded-full bg-white/70 dark:bg-slate-800/70 border border-black/10 dark:border-white/10 hover:border-pink-300 transition">♻️ Reset</button>
+              </div>
+            </div>
+
+            <div className={`flex flex-col lg:flex-row gap-3 ${compare?'':'justify-center'}`}>
+              {compare&&(
+                <div className="relative flex-1 min-w-0 h-[34vh] lg:h-[54vh] checker rounded-2xl grid place-items-center overflow-hidden border border-black/5 dark:border-white/10 bg-white/40 dark:bg-black/20">
+                  <span className="absolute top-2 left-2 z-10 text-[10px] font-bold px-2.5 py-1 rounded-full bg-white/85 dark:bg-slate-800/85 shadow">BEFORE</span>
+                  <img src={selected.url} draggable={false} alt="original" className="max-w-full max-h-full object-contain"/>
+                </div>
+              )}
+              <div className="relative flex-1 min-w-0 h-[34vh] lg:h-[54vh] checker rounded-2xl grid place-items-center overflow-hidden border border-pink-200/60 dark:border-pink-400/20 bg-white/40 dark:bg-black/20">
+                <span className="absolute top-2 left-2 z-10 text-[10px] font-bold px-2.5 py-1 rounded-full bg-pink-400/90 text-white shadow">AFTER ✨</span>
+                <canvas ref={mainCanvasRef} className="max-w-full max-h-full w-auto h-auto"/>
+              </div>
+            </div>
+            <p className="text-[10px] opacity-40 text-center mt-2.5">pick a filter on the right — before/after updates live 💫</p>
+          </section>
+          )}
+
+          {/* -------- right: controls -------- */}
+          {selected&&(
+          <aside className="grid min-w-0 gap-4">
+
+            {/* LUTs & filters */}
+            <div className={`${CARD} relative p-4`}>
+              <Sticker emoji="🎨" className="w-9 h-9 text-lg -top-4 -left-3" rot={-10} delay={.8}/>
+              <h3 className="font-bold text-sm mb-2.5">🎨 My LUTs <span className="opacity-40 font-medium text-[10px]">— saved in this browser</span></h3>
+              <div className="grid gap-2">
+                {!customLuts.length&&<p className="text-xs opacity-50 text-center py-4">Open the rainbow gateway to add your first .cube LUT.</p>}
+                {customLuts.map(item=><div key={item.id} className="flex items-center gap-2 rounded-xl border border-black/5 dark:border-white/10 bg-white/60 dark:bg-white/5 p-2">
+                  <span className="text-[11px] font-bold truncate flex-1">🧪 {item.name}</span>
+                  <button onClick={()=>useCustomLut(item)} className="text-[10px] font-bold px-2.5 py-1.5 rounded-full bg-pink-400 text-white">Apply</button>
+                </div>)}
+              </div>
+              <div className="mt-3 rounded-xl border border-dashed border-violet-300/80 dark:border-violet-400/30 p-2.5 bg-violet-50/60 dark:bg-violet-400/5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button onClick={()=>lutInputRef.current&&lutInputRef.current.click()}
+                    className="text-[11px] font-bold px-3 py-1.5 rounded-full bg-violet-400 text-white shadow shadow-violet-300/40 hover:brightness-105 transition">📁 Upload .cube LUT</button>
+                  {selected.lut
+                    ? <span className={`${CHIP} max-w-[150px]`}>🧪 <span className="truncate inline-block max-w-[90px] align-bottom">{selected.lutName}</span>
+                        <button onClick={()=>updateImage(selected.id,{lut:null,lutName:''})} className="ml-1 text-pink-400 hover:scale-125 inline-block">✕</button></span>
+                    : <span className="text-[10px] opacity-50">or bring your own 3D LUT</span>}
+                </div>
+                {selected.lut&&
+                  <div className="mt-2">
+                    <Slider def={{label:'LUT intensity',icon:'🧪',min:0,max:100,def:100,unit:'%'}}
+                      value={selected.lutIntensity} onChange={v=>updateImage(selected.id,{lutIntensity:v})}/>
+                  </div>}
+              </div>
+            </div>
+
+            {/* adjustments */}
+            <div className={`${CARD} p-4`}>
+              <div className="flex items-center justify-between mb-2.5">
+                <h3 className="font-bold text-sm">🎚️ Tweak it</h3>
+                {images.length>1&&
+                  <button onClick={applyToAll} className="text-[10px] font-bold px-2.5 py-1 rounded-full border border-black/10 dark:border-white/15 hover:border-pink-300 hover:text-pink-400 transition">💞 copy to all</button>}
+              </div>
+              <div className="grid gap-2.5">
+                {ADJ_DEFS.map(def=>
+                  <Slider key={def.k} def={def} value={selected.adj[def.k]} onChange={v=>setAdj(selected.id,def.k,v)}/>
+                )}
+              </div>
+            </div>
+
+            {/* frame & export */}
+            <div className={`${CARD} relative p-4`}>
+              <Tape className="right-8 rotate-3" color="bg-emerald-200/80"/>
+              <Sticker emoji="🖼️" className="w-9 h-9 text-lg -bottom-4 -right-3" rot={12} delay={1.5}/>
+              <h3 className="font-bold text-sm mb-2.5 mt-1">🖼️ Frame &amp; export</h3>
+              <div className="grid grid-cols-3 gap-2">
+                {FRAMES.map(f=>{
+                  const active=frame===f.id;
+                  return (
+                    <button key={f.id} onClick={()=>setFrame(f.id)} title={f.desc}
+                      className={`rounded-xl p-1.5 border transition-all
+                      ${active?'border-pink-400 bg-pink-50 dark:bg-pink-400/10 shadow-md shadow-pink-200/40 dark:shadow-none':'border-black/5 dark:border-white/10 hover:border-pink-300 bg-white/60 dark:bg-white/5'}`}>
+                      <div className="h-16 rounded-lg checker grid place-items-center overflow-hidden bg-white/50 dark:bg-black/20">
+                        <canvas ref={el=>{frameRefs.current[f.id]=el;}} style={{maxWidth:'100%',maxHeight:'100%'}}/>
+                      </div>
+                      <div className="mt-1 text-[9px] font-bold leading-tight truncate">{f.name}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {frame==='polaroid'&&(
+                <input value={caption} onChange={e=>setCaption(e.target.value)} maxLength={40} placeholder="✍️ write a caption…"
+                  className="mt-3 w-full px-3 py-2 rounded-xl text-sm font-hand text-lg bg-white/80 dark:bg-slate-800/80 border border-pink-200 dark:border-pink-400/30 focus:outline-none focus:ring-2 focus:ring-pink-300 placeholder:font-sans placeholder:text-sm"/>
+              )}
+
+              <div className="flex items-center justify-between mt-3">
+                <span className={`${CHIP} opacity-70`}>{TRANSPARENT_FRAMES.has(frame)?'PNG · transparent bg':'JPG · 92% quality'}</span>
+                <span className="text-[10px] opacity-40">up to 3.2K export</span>
+              </div>
+              <button onClick={download} disabled={busy}
+                className="mt-3 w-full py-3.5 rounded-2xl bg-gradient-to-r from-pink-400 via-fuchsia-400 to-violet-400 text-white font-bold shadow-lg shadow-pink-300/40 hover:brightness-105 active:scale-[.98] transition disabled:opacity-60">
+                ⬇️ Download — {FRAMES.find(f=>f.id===frame).name}
+              </button>
+            </div>
+          </aside>
+          )}
+        </div>
+      )}
+      </main>
+
+      <footer className="text-center pb-8 text-xs opacity-40">made with 🩷 pastel pixels · PastelLUT studio</footer>
+
+      {/* hidden inputs */}
+      <input ref={fileRef} type="file" accept="image/*" multiple className="hidden"
+        onChange={e=>{const arr=e.target.files?[...e.target.files]:[];e.target.value='';if(arr.length)addFiles(arr);}}/>
+      <input ref={lutInputRef} type="file" accept=".cube" className="hidden" onChange={onLutFile}/>
+      <input ref={adminLutInputRef} type="file" accept=".cube" multiple className="hidden" onChange={onAdminLutFiles}/>
+
+      {adminOpen&&
+        <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/35 p-4" onClick={()=>setAdminOpen(false)}>
+          <section className={`${CARD} w-full max-w-lg p-5`} onClick={e=>e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="text-xs font-bold uppercase tracking-widest text-pink-400">private gateway</div>
+                <h2 className="text-xl font-bold mt-1">LUT manager</h2>
+                <p className="text-xs opacity-60 mt-1">Add .cube files to this browser session, then apply them to the selected photo.</p>
+              </div>
+              <button onClick={()=>setAdminOpen(false)} title="Close gateway" className="w-8 h-8 rounded-full bg-white/70 dark:bg-slate-800/70 border border-black/10 dark:border-white/10">✕</button>
+            </div>
+            <button onClick={()=>adminLutInputRef.current&&adminLutInputRef.current.click()} className="mt-4 w-full py-3 rounded-2xl bg-gradient-to-r from-pink-400 via-fuchsia-400 to-violet-400 text-white font-bold shadow-lg shadow-pink-300/30">📁 Add .cube LUTs</button>
+            <div className="mt-4 grid gap-2 max-h-64 overflow-y-auto">
+              {!customLuts.length&&<p className="text-sm opacity-50 text-center py-5">No custom LUTs loaded yet.</p>}
+              {customLuts.map(item=>(
+                <div key={item.id} className="flex items-center gap-2 rounded-xl border border-black/10 dark:border-white/10 bg-white/50 dark:bg-slate-800/50 p-2.5">
+                  <span className="text-sm font-bold truncate flex-1">🧪 {item.name}</span>
+                  <button onClick={()=>useCustomLut(item)} disabled={!selected} className="text-[11px] font-bold px-2.5 py-1.5 rounded-full bg-pink-400 text-white disabled:opacity-40">Apply</button>
+                  <button onClick={()=>removeCustomLut(item.id)} title="Remove LUT" className="w-7 h-7 rounded-full border border-pink-200 text-pink-400">✕</button>
+                </div>
+              ))}
+            </div>
+          </section>
+        </div>}
+
+      {/* toast */}
+      {toast&&
+        <div key={toast.id} className="toast fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full text-sm font-bold bg-white/95 dark:bg-slate-800/95 border border-pink-200/70 dark:border-slate-600 shadow-xl">
+          {toast.msg}
+        </div>}
+
+      {/* busy overlay */}
+      {busy&&
+        <div className="fixed inset-0 z-50 grid place-items-center bg-white/40 dark:bg-slate-950/40 backdrop-blur-sm">
+          <div className={`${CARD} px-6 py-5 flex items-center gap-3`}>
+            <div className="w-6 h-6 rounded-full border-4 border-pink-300 border-t-transparent animate-spin"/>
+            <div className="font-bold">Framing your photo… 🎀</div>
+          </div>
+        </div>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
