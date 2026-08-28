@@ -621,7 +621,8 @@ function App(){
       const lut=parseCube(await f.text());
       const item={id:uid(),name:f.name,lut};
       updateImage(selected.id,{lut,lutName:f.name});
-      await saveSharedLut(item);
+      const saved=await saveSharedLut(item);
+      if(saved)setCustomLuts(p=>[...p,...(p.some(old=>old.name===saved.name)?[]:[saved])]);
       setCompare(true);
       showToast(`LUT “${f.name}” loaded 🎨`);
     }catch(err){showToast('Could not read that .cube file 😵');}
