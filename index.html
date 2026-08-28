@@ -152,6 +152,10 @@ function buildOps(item){
   return ops;
 }
 
+function serializeLut(item){
+  return {...item,lut:{...item.lut,table:Array.from(item.lut.table)}};
+}
+
 /* ============================== LUT (.cube) ============================== */
 function parseCube(text){
   const lines=text.split(/\r?\n/);let size=0;const data=[];let min=[0,0,0],mx=[1,1,1];
@@ -518,6 +522,13 @@ function App(){
     try{localStorage.setItem('pl-custom-luts',JSON.stringify(customLuts));}catch(e){showToast('Could not save LUTs in this browser 😵');}
   },[customLuts]);
 
+  useEffect(()=>{
+    fetch('/api/luts').then(r=>r.ok?r.json():Promise.reject()).then(items=>{
+      setCustomLuts(items.filter(item=>item&&item.name&&item.lut&&item.lut.size&&item.lut.table)
+        .map(item=>({...item,lut:{...item.lut,table:Float32Array.from(item.lut.table)}})));
+    }).catch(()=>{});
+  },[]);
+
   function showToast(msg){
     setToast({msg,id:Date.now()});
     clearTimeout(toastTimer.current);
@@ -608,7 +619,9 @@ function App(){
     if(!f||!selected)return;
     try{
       const lut=parseCube(await f.text());
+      const item={id:uid(),name:f.name,lut};
       updateImage(selected.id,{lut,lutName:f.name});
+      await saveSharedLut(item);
       setCompare(true);
       showToast(`LUT “${f.name}” loaded 🎨`);
     }catch(err){showToast('Could not read that .cube file 😵');}
@@ -628,11 +641,26 @@ function App(){
     const added=[];
     for(const f of files){
       if(!f.name.toLowerCase().endsWith('.cube'))continue;
-      try{added.push({id:uid(),name:f.name,lut:parseCube(await f.text())});}catch(err){}
+      try{
+        const item={id:uid(),name:f.name,lut:parseCube(await f.text())};
+        const saved=await saveSharedLut(item);
+        if(saved)added.push(saved);
+      }catch(err){}
     }
     if(!added.length)return showToast('No valid .cube LUTs found 😵');
     setCustomLuts(p=>[...p,...added.filter(item=>!p.some(old=>old.name===item.name))]);
     showToast(`${added.length} LUT${added.length>1?'s':''} added to the gateway ✨`);
+  }
+  async function saveSharedLut(item){
+    try{
+      const response=await fetch('/api/luts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(serializeLut(item))});
+      if(!response.ok)throw new Error('save failed');
+      return await response.json();
+    }catch(err){
+      if(location.protocol==='file:')return item;
+      showToast('Could not save LUT to the shared library 😵');
+      return null;
+    }
   }
   function useCustomLut(item){
     if(!selected)return;
@@ -640,8 +668,12 @@ function App(){
     setCompare(true);
     showToast(`${item.name} applied 🎨`);
   }
-  function removeCustomLut(id){
+  async function removeCustomLut(id){
+    const item=customLuts.find(entry=>entry.id===id);
     setCustomLuts(p=>p.filter(item=>item.id!==id));
+    if(item&&item.url){
+      try{await fetch('/api/luts',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:item.url})});}catch(err){}
+    }
     showToast('LUT removed from the gateway');
   }
 
