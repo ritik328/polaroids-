@@ -651,15 +651,16 @@ function App(){
     const my=++renderSeq.current;
     const t=setTimeout(()=>{
       requestAnimationFrame(async()=>{
-        const cv=await renderEdited(selected,1200);
+        const edited=await renderEdited(selected,1200);
         if(my!==renderSeq.current)return;
         const host=mainCanvasRef.current;if(!host)return;
-        host.width=cv.width;host.height=cv.height;
-        host.getContext('2d').drawImage(cv,0,0);
+        const framed=applyFrame(frame,edited,{caption,seed:selected.id});
+        host.width=framed.width;host.height=framed.height;
+        host.getContext('2d').drawImage(framed,0,0);
       });
     },40);
     return()=>clearTimeout(t);
-  },[selectedId,sKey,compare]);
+  },[selectedId,sKey,compare,frame,caption]);
 
   /* ---------- frame mini previews ---------- */
   useEffect(()=>{
